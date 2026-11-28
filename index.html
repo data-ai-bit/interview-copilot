@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Interview Copilot</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+  :root {
+    --bg: #0f1115; --card: #181b22; --line: #2a2f3a; --text: #e8eaf0; --muted: #8b93a7;
+    --accent: #5b7cff; --accent-2: #3d5cf0; --danger: #ff5d6c; --ok: #3ecf8e;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f5f6f8; --card: #ffffff; --line: #dfe3ea; --text: #151821; --muted: #667085; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 4px; }
+  .brand { font-weight: 700; font-size: 18px; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.on { color: #fff; background: var(--danger); border-color: var(--danger); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 50% { opacity: .6; } }
+  nav.tabs { display: flex; gap: 4px; padding: 8px 16px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
+  nav.tabs button { flex: 1; padding: 8px 4px; border-radius: 10px; background: transparent; border: 1px solid transparent; color: var(--muted); font-weight: 600; }
+  nav.tabs button.active { background: var(--card); border-color: var(--line); color: var(--text); }
+  main { padding: 4px 16px 32px; max-width: 720px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0; }
+  .card-h { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+  .row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  .row > .shrink { flex: 0 0 auto; }
+  button { font: inherit; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+  button:active { transform: scale(.98); }
+  button:disabled { opacity: .5; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary.stop { background: var(--danger); border-color: var(--danger); }
+  button.ghost { background: transparent; }
+  button.big { padding: 16px; font-size: 18px; }
+  input, textarea, select { font: inherit; width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  textarea { resize: vertical; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  label:first-child { margin-top: 0; }
+  label a { color: var(--accent); margin-left: 6px; }
+  label.check { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 15px; }
+  label.check input, .switch input { width: auto; }
+  .switch { display: flex; gap: 6px; align-items: center; margin: 0; color: var(--muted); }
+  .transcript { min-height: 72px; max-height: 160px; overflow-y: auto; font-size: 15px; white-space: pre-wrap; }
+  .interim { color: var(--muted); }
+  .muted { color: var(--muted); }
+  .hint { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+  .error { color: var(--danger); }
+  .okc { color: var(--ok); }
+  .q { font-weight: 600; margin-bottom: 8px; }
+  .big-q { font-size: 18px; margin-top: 12px; }
+  .md { font-size: 16px; }
+  .md p { margin: 6px 0; }
+  .md ul, .md ol { margin: 6px 0; padding-left: 20px; }
+  .md li { margin: 4px 0; }
+  .md h4 { margin: 10px 0 4px; }
+  .md code { background: var(--bg); padding: 1px 5px; border-radius: 5px; font-size: 14px; }
+  .answer-card { min-height: 120px; }
+  .hist { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+  .hist:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+  .hist .meta { font-size: 12px; color: var(--muted); }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line); margin-right: 6px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">Interview Copilot</div>
+  <div id="micState" class="pill">mic off</div>
+</header>
+
+<nav class="tabs">
+  <button data-tab="copilot">Copilot</button>
+  <button data-tab="practice">Practice</button>
+  <button data-tab="history">History</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+
+<main>
+  <!-- COPILOT -->
+  <section id="tab-copilot" hidden>
+    <div class="card">
+      <div class="card-h">
+        <span>Live transcript</span>
+        <label class="switch"><input type="checkbox" data-setting="autoAnswer"> Auto-answer</label>
+      </div>
+      <div id="transcript" class="transcript"></div>
+      <div class="row"><button id="listenBtn" class="primary big">🎙 Start listening</button></div>
+      <div class="row">
+        <button id="answerNowBtn">Answer now</button>
+        <button id="clearBtn" class="ghost">Clear</button>
+      </div>
+      <p class="hint">Tip: pause the mic while you speak your answer so your own voice isn't sent as a question.</p>
+    </div>
+
+    <form id="askForm" class="row">
+      <input id="askInput" placeholder="…or type a question" autocomplete="off">
+      <button type="submit" class="shrink">Ask</button>
+    </form>
+
+    <div class="card answer-card">
+      <div id="answerQ" class="q muted">Answers appear here.</div>
+      <div id="answer" class="md"></div>
+    </div>
+  </section>
+
+  <!-- PRACTICE -->
+  <section id="tab-practice" hidden>
+    <div class="card">
+      <div class="row" style="margin-top:0">
+        <select id="difficulty" class="shrink" style="width:auto">
+          <option value="easy">Easy</option>
+          <option value="medium" selected>Medium</option>
+          <option value="hard">Hard</option>
+        </select>
+        <button id="newQBtn" class="primary">New question</button>
+        <button id="speakQBtn" class="ghost shrink" title="Read aloud">🔊</button>
+      </div>
+      <div id="practiceQ" class="q big-q muted">Tap “New question” to start.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><span>Your answer</span></div>
+      <textarea id="myAnswer" rows="6" placeholder="Record or type your answer"></textarea>
+      <div class="row">
+        <button id="recordBtn" class="primary">🎙 Record answer</button>
+        <button id="feedbackBtn">Get feedback</button>
+      </div>
+    </div>
+
+    <div class="card"><div id="feedback" class="md"><p class="muted">Feedback appears here.</p></div></div>
+  </section>
+
+  <!-- HISTORY -->
+  <section id="tab-history" hidden>
+    <div class="card">
+      <div class="card-h"><span id="historyCount"></span><button id="clearHistoryBtn" class="ghost shrink">Clear</button></div>
+      <div id="historyList"></div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="tab-settings" hidden>
+    <div class="card">
+      <label>Gemini API key <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">get a free key ↗</a></label>
+      <div class="row" style="margin-top:0">
+        <input id="apiKey" type="password" data-setting="apiKey" autocomplete="off" spellcheck="false" placeholder="AIza…">
+        <button id="toggleKey" class="ghost shrink" type="button">Show</button>
+      </div>
+      <p class="hint">Saved only in this browser on this device. It is never in the code or the repo.</p>
+
+      <label>Model</label>
+      <div class="row" style="margin-top:0">
+        <input id="model" list="modelList" data-setting="model" spellcheck="false">
+        <datalist id="modelList"></datalist>
+        <button id="loadModelsBtn" class="shrink" type="button">Load list</button>
+      </div>
+      <div class="row">
+        <button id="testBtn" class="shrink" type="button">Test key</button>
+        <span id="settingsStatus" class="hint"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <label>Your resume</label>
+      <textarea data-setting="resume" rows="8" placeholder="Paste your resume as plain text"></textarea>
+      <label>Job description</label>
+      <textarea data-setting="jd" rows="6" placeholder="Paste the job description (optional but helps a lot)"></textarea>
+      <label>Answer style</label>
+      <select data-setting="style">
+        <option value="bullets">Glanceable bullets</option>
+        <option value="star">STAR story</option>
+        <option value="script">Spoken script (60–120 words)</option>
+      </select>
+      <label>Extra instructions</label>
+      <input data-setting="extra" placeholder="e.g. Keep it casual; prefer Python examples">
+    </div>
+
+    <div class="card">
+      <label>Speech language</label>
+      <select data-setting="lang">
+        <option value="en-US">English (US)</option>
+        <option value="en-IN">English (India)</option>
+        <option value="en-GB">English (UK)</option>
+        <option value="hi-IN">Hindi</option>
+      </select>
+      <label>Silence before auto-answer</label>
+      <select data-setting="pauseMs" data-type="number">
+        <option value="1000">1 second</option>
+        <option value="1500">1.5 seconds</option>
+        <option value="2500">2.5 seconds</option>
+        <option value="4000">4 seconds</option>
+      </select>
+      <label class="check"><input type="checkbox" data-setting="speak"> Read practice questions aloud</label>
+    </div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
