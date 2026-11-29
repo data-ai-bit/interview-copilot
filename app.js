@@ -55,11 +55,12 @@ function showTab(name) {
   if (name === 'history') renderHistory();
 }
 $$('nav.tabs button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
-showTab(settings.apiKey ? 'copilot' : 'settings');
+showTab(settings.apiKey || window.IC_ENV?.GEMINI_API_KEY ? 'copilot' : 'settings');
 
 /* ---------- Gemini ---------- */
 const API = 'https://generativelanguage.googleapis.com/v1beta';
-const apiKey = () => (settings.apiKey || '').trim();
+// Key from Settings wins; otherwise fall back to .env (only present when running dev.py locally).
+const apiKey = () => (settings.apiKey || window.IC_ENV?.GEMINI_API_KEY || '').trim();
 
 async function gemini({ system, contents, onText, signal, temperature = 0.7, maxTokens = 2048 }) {
   if (!apiKey()) throw new Error('Add your Gemini API key in Settings.');
