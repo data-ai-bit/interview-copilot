@@ -8,7 +8,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('ic.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const words = (s) => (s.trim().match(/\S+/g) || []).length;
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 /* Tiny, safe markdown renderer (input is escaped first). */
 function md(src) {
@@ -32,8 +32,8 @@ function md(src) {
 
 /* ---------- settings ---------- */
 const DEFAULTS = {
-  apiKey: '', model: 'gemini-3.1-flash-lite', resume: '', jd: '', style: 'bullets', extra: '',
-  lang: 'en-US', autoAnswer: true, speak: false, pauseMs: 1000,
+  apiKey: '', model: 'gemini-3.1-flash-lite', resume: '', jd: '', vocab: '', style: 'bullets', extra: '',
+  lang: 'en-US', speak: false, pauseMs: 1200, sens: 2.5,
 };
 const settings = Object.assign({}, DEFAULTS, store.get('settings', {}));
 const saveSettings = () => store.set('settings', settings);
@@ -42,6 +42,7 @@ $$('[data-setting]').forEach((el) => {
   const k = el.dataset.setting;
   if (el.type === 'checkbox') el.checked = !!settings[k];
   else el.value = String(settings[k] ?? '');
+  if (el.tagName === 'SELECT' && el.selectedIndex < 0) { el.value = String(DEFAULTS[k]); settings[k] = DEFAULTS[k]; }
   el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', () => {
     settings[k] = el.type === 'checkbox' ? el.checked : el.dataset.type === 'number' ? Number(el.value) : el.value;
     saveSettings();
@@ -55,44 +56,70 @@ function showTab(name) {
   if (name === 'history') renderHistory();
 }
 $$('nav.tabs button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
-showTab(settings.apiKey || window.IC_ENV?.GEMINI_API_KEY ? 'copilot' : 'settings');
 
 /* ---------- Gemini ---------- */
-const API = 'https://generativelanguage.googleapis.com/v1beta';
+const API = GeminiClient.API;
 // Key from Settings wins; otherwise fall back to .env (only present when running dev.py locally).
 const apiKey = () => (settings.apiKey || window.IC_ENV?.GEMINI_API_KEY || '').trim();
+showTab(apiKey() ? 'interview' : 'settings');
 
-// Hedged, auto-fallback client lives in gemini.js. Returns the text; details go to lastMeta.
-let lastMeta = null;
-async function gemini({ system, contents, onText, signal, temperature = 0.7, maxTokens = 2048 }) {
-  const r = await GeminiClient.generate({
+/* One call through the hedged client (gemini.js). Resolves { text, model, ms, tries }. */
+function ask({ system, contents, onText, signal, temperature = 0.7, maxTokens = 2048, hedgeMs }) {
+  return GeminiClient.generate({
     key: apiKey(), model: (settings.model || DEFAULTS.model).trim().replace(/^models\//, ''),
-    system, contents, onText, signal, temperature, maxTokens,
+    system, contents, onText, signal, temperature, maxTokens, ...(hedgeMs ? { hedgeMs } : {}),
   });
-  lastMeta = r;
-  return r.text;
 }
-const metaLine = () => lastMeta ? `<p class="hint">${(lastMeta.ms / 1000).toFixed(1)}s · ${esc(lastMeta.model)}${lastMeta.tries > 1 ? ` · ${lastMeta.tries} tries` : ''}</p>` : '';
+const metaText = (r) => `${(r.ms / 1000).toFixed(1)}s · ${r.model}${r.tries > 1 ? ` · ${r.tries} tries` : ''}`;
+const audioPart = (clip) => ({ inlineData: { mimeType: clip.mimeType, data: clip.base64 } });
 
-function candidateContext() {
+const LANGS = { 'en-US': 'English', 'en-IN': 'English with an Indian accent', 'en-GB': 'English with a British accent', 'hi-IN': 'Hindi or Hinglish (write Hindi words in Latin script)' };
+
+function contextBlock() {
   let s = '';
+  if (settings.vocab.trim()) s += `\n\n<vocabulary>\n${settings.vocab.trim()}\n</vocabulary>`;
   if (settings.resume.trim()) s += `\n\n<resume>\n${settings.resume.trim()}\n</resume>`;
   if (settings.jd.trim()) s += `\n\n<job_description>\n${settings.jd.trim()}\n</job_description>`;
   return s;
 }
 
 const STYLES = {
-  bullets: 'Reply with 3-5 short bullet points the candidate can glance at and say out loud. Lead with the direct answer. No preamble, no headings.',
-  star: 'Reply as a brief STAR story (**Situation**, **Task**, **Action**, **Result**), one or two lines each, drawn from the resume where possible.',
-  script: 'Reply as a natural, first-person spoken answer of 60-120 words. No bullets.',
+  bullets: 'Format: 3-5 short bullet points the candidate can glance at and say out loud. Lead with the direct answer. No preamble, no headings.',
+  star: 'Format: a brief STAR story (**Situation**, **Task**, **Action**, **Result**), one or two lines each, drawn from the resume where possible.',
+  script: 'Format: a natural, first-person spoken answer of 60-120 words. No bullets.',
 };
 
-function copilotSystem() {
-  return `You help a job candidate answer interview questions. The input is a rough speech transcript of what the interviewer said. It may contain transcription errors, filler words, or several sentences. Work out the actual question and answer it as the candidate, in first person, grounded in their resume.
-Never invent employers, titles, degrees, or metrics that are not in the resume. If the resume lacks a relevant example, suggest what kind of example to use or give a framework.
-For technical questions, be accurate and concrete.
-If the transcript contains no question at all, reply with exactly: (no question detected)
-${STYLES[settings.style] || STYLES.bullets}${settings.extra.trim() ? '\nExtra instructions: ' + settings.extra.trim() : ''}${candidateContext()}`;
+function answerRules() {
+  return `Answer rules: speak as the candidate in first person, grounded in their resume. Never invent employers, titles, degrees, or metrics that are not in the resume; if the resume lacks a relevant example, suggest what kind of example to use. For technical questions, be accurate and concrete.
+${STYLES[settings.style] || STYLES.bullets}${settings.extra.trim() ? '\nExtra instructions: ' + settings.extra.trim() : ''}`;
+}
+
+function interviewSystem() {
+  return `You are a live interview copilot. Each request has one audio clip: the latest utterance of an ongoing job interview, recorded by the candidate's phone. The interviewer is usually on a laptop speaker (quieter, more distant); the candidate is close to the phone. The interview is in ${LANGS[settings.lang] || 'English'}.
+Use the conversation so far to tell who is speaking: questions and prompts come from the interviewer; answers about the candidate's own experience come from the candidate (often close to the suggested answer they were shown).
+
+Reply in exactly this format:
+SPEAKER: interviewer | candidate | none
+TRANSCRIPT: <verbatim transcript on one line, filler words removed. Spell names and technical terms using the vocabulary, resume and job description. Use "none" for silence, noise or unintelligible audio.>
+---
+<Only if SPEAKER is interviewer and they asked a question or gave a prompt the candidate should respond to: the suggested answer. If this utterance continues the interviewer's previous unfinished question, answer the combined question. Otherwise write nothing after the --- line.>
+
+${answerRules()}${contextBlock()}`;
+}
+
+function textSystem() {
+  return `You help a job candidate answer interview questions. The input may be a rough transcript. Work out the actual question and answer it.
+${answerRules()}${contextBlock()}`;
+}
+
+/* Split "SPEAKER: …\nTRANSCRIPT: …\n---\nanswer" (possibly still streaming). */
+function parseTurn(t) {
+  const sep = t.search(/^\s*---\s*$/m);
+  const head = sep >= 0 ? t.slice(0, sep) : t;
+  const answer = sep >= 0 ? t.slice(sep).replace(/^\s*---\s*\n?/, '').trim() : '';
+  const speaker = (head.match(/SPEAKER:\s*(interviewer|candidate|none)/i) || [])[1]?.toLowerCase() || null;
+  const trLine = head.match(/TRANSCRIPT:\s*(.*)/i);
+  return { speaker, transcript: trLine ? trLine[1].trim() : '', transcriptDone: !!trLine && /TRANSCRIPT:.*\n/i.test(head), answer };
 }
 
 /* ---------- history ---------- */
@@ -116,80 +143,11 @@ $('#clearHistoryBtn').addEventListener('click', () => {
   history = []; store.set('history', history); renderHistory();
 });
 
-/* ---------- speech recognition ---------- */
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+/* ---------- shared mic + screen wake lock ---------- */
+const mic = new Recorder.Mic();
+let micOwner = null; // 'interview' | 'practice' | null
+function setMicPill(on) { const el = $('#micState'); el.textContent = on ? 'mic on' : 'mic off'; el.classList.toggle('on', on); }
 
-class Listener {
-  constructor() { this.active = false; this.rec = null; this.handlers = {}; this.errors = 0; }
-
-  start(handlers) {
-    if (!SR) throw new Error('Speech recognition is not supported in this browser. Use Chrome on Android or desktop.');
-    this.stop();
-    this.handlers = handlers; this.active = true; this.errors = 0;
-    this._spawn();
-    setMic(true);
-    keepAwake(true);
-  }
-
-  _spawn() {
-    const r = new SR();
-    this.rec = r; this.lastFinal = '';
-    r.lang = settings.lang || 'en-US';
-    r.interimResults = true;
-    r.continuous = true;
-    r.maxAlternatives = 1;
-    r.onresult = (e) => {
-      this.errors = 0;
-      let interim = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const res = e.results[i];
-        const text = res[0].transcript.trim();
-        if (res.isFinal) {
-          // Some Android Chrome versions repeat earlier text inside later final results.
-          let fresh = text;
-          if (this.lastFinal && text.toLowerCase().startsWith(this.lastFinal.toLowerCase())) fresh = text.slice(this.lastFinal.length).trim();
-          this.lastFinal = text;
-          if (fresh) this.handlers.onFinal?.(fresh);
-        } else {
-          interim += res[0].transcript;
-        }
-      }
-      this.handlers.onInterim?.(interim.trim());
-    };
-    r.onerror = (e) => {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        this.stop(); toast('Microphone permission denied. Allow mic access for this site.');
-      } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
-        if (++this.errors > 5) { this.stop(); toast('Speech recognition keeps failing: ' + e.error); }
-      }
-    };
-    // Mobile browsers end recognition after silence. Restart while we're active.
-    r.onend = () => { if (this.active && this.rec === r) setTimeout(() => { if (this.active && this.rec === r) this._spawn(); }, 150); };
-    try { r.start(); } catch { /* already started */ }
-  }
-
-  stop() {
-    const wasActive = this.active;
-    this.active = false;
-    const r = this.rec; this.rec = null;
-    try { r?.stop(); } catch { /* ignore */ }
-    if (wasActive) { setMic(false); keepAwake(false); this.handlers.onStop?.(); }
-  }
-}
-const listener = new Listener();
-
-function setMic(on) {
-  const el = $('#micState');
-  el.textContent = on ? 'listening' : 'mic off';
-  el.classList.toggle('on', on);
-}
-function toast(msg) {
-  $('#settingsStatus').textContent = msg;
-  const tgt = !$('#tab-practice').hidden ? $('#feedback') : $('#answer');
-  tgt.innerHTML = `<p class="error">${esc(msg)}</p>`;
-}
-
-/* Keep the screen on while listening. */
 let wakeLock = null;
 async function keepAwake(on) {
   try {
@@ -198,96 +156,210 @@ async function keepAwake(on) {
   } catch { /* not critical */ }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && listener.active) keepAwake(true);
+  if (document.visibilityState === 'visible' && micOwner) keepAwake(true);
 });
 
-/* ---------- copilot ---------- */
-let buffer = '';
-let pauseTimer = null;
-let recentTurns = [];
-let currentAbort = null;
-
-function renderTranscript(interim = '') {
-  const el = $('#transcript');
-  el.innerHTML = (buffer || interim)
-    ? esc(buffer) + (interim ? ` <span class="interim">${esc(interim)}</span>` : '')
-    : '<span class="muted">Start listening, or type a question below.</span>';
-  el.scrollTop = el.scrollHeight;
-}
-renderTranscript();
-
-function scheduleAutoAnswer() {
-  clearTimeout(pauseTimer);
-  if (!settings.autoAnswer || !buffer) return;
-  pauseTimer = setTimeout(() => { if (words(buffer) >= 3) flush(); }, settings.pauseMs || 1500);
-}
-function flush() {
-  clearTimeout(pauseTimer);
-  const q = buffer.trim();
-  if (!q) return;
-  buffer = '';
-  renderTranscript();
-  answerQuestion(q);
+function micError(e) {
+  if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) return 'Microphone blocked. Allow mic access for this site in the browser settings.';
+  if (e && e.name === 'NotFoundError') return 'No microphone found.';
+  return 'Could not start the microphone: ' + (e?.message || e);
 }
 
-async function answerQuestion(q) {
-  q = q.trim();
-  if (!q) return;
-  currentAbort?.abort();
-  const ctrl = new AbortController();
-  currentAbort = ctrl;
-  $('#answerQ').textContent = q;
-  $('#answerQ').classList.remove('muted');
-  const out = $('#answer');
-  out.innerHTML = '<p class="muted">Thinking…</p>';
-
-  // Include the last few turns so follow-ups ("tell me more about that") make sense.
-  const contents = [];
-  for (const t of recentTurns.slice(-3)) {
-    contents.push({ role: 'user', parts: [{ text: t.q }] }, { role: 'model', parts: [{ text: t.a }] });
-  }
-  contents.push({ role: 'user', parts: [{ text: q }] });
-
-  try {
-    const a = await gemini({ system: copilotSystem(), contents, signal: ctrl.signal, onText: (t) => { out.innerHTML = md(t); } });
-    out.innerHTML = md(a) + metaLine();
-    if (!a.trim()) out.innerHTML = '<p class="muted">(empty response)</p>';
-    else if (!a.startsWith('(no question')) { recentTurns.push({ q, a }); recentTurns = recentTurns.slice(-6); addHistory({ q, a, mode: 'copilot' }); }
-  } catch (e) {
-    if (e.name !== 'AbortError') out.innerHTML = `<p class="error">${esc(e.message)}</p>`;
-  }
-}
-
-function setListenBtn(on) {
-  const b = $('#listenBtn');
-  b.textContent = on ? '⏸ Pause listening' : '🎙 Start listening';
-  b.classList.toggle('stop', on);
-}
-$('#listenBtn').addEventListener('click', () => {
-  if (listener.active && listener.handlers.mode === 'copilot') { listener.stop(); return; }
-  try {
-    listener.start({
-      mode: 'copilot',
-      onFinal: (t) => { buffer = (buffer + ' ' + t).trim(); renderTranscript(); scheduleAutoAnswer(); },
-      onInterim: (t) => { renderTranscript(t); if (t) clearTimeout(pauseTimer); else scheduleAutoAnswer(); },
-      onStop: () => setListenBtn(false),
+let meterRaf = 0;
+function meterUpdater(el) {
+  return (level, speech) => {
+    if (meterRaf) return;
+    meterRaf = requestAnimationFrame(() => {
+      meterRaf = 0;
+      el.firstElementChild.style.width = Math.round(level * 100) + '%';
+      el.classList.toggle('speech', speech);
     });
-    setListenBtn(true);
-    setRecordBtn(false);
-  } catch (e) { toast(e.message); }
+  };
+}
+function resetMeter(el) { el.firstElementChild.style.width = '0'; el.classList.remove('speech'); }
+
+/* ---------- interview mode ---------- */
+const iv = { active: false, speaking: false, pending: 0, turns: [], seq: 0, current: 0, startedAt: 0 };
+
+function setStatus() {
+  const el = $('#ivStatus');
+  if (!iv.active) el.innerHTML = iv.pending ? 'Finishing…' : 'Not listening';
+  else if (iv.speaking) el.innerHTML = '<span class="live-dot"></span>Hearing speech';
+  else if (iv.pending) el.innerHTML = '<span class="live-dot"></span>Transcribing…';
+  else el.innerHTML = '<span class="live-dot"></span>Listening';
+}
+
+function conversationSoFar(beforeId) {
+  const done = iv.turns.filter((t) => t.id < beforeId && t.text && (t.speaker === 'interviewer' || t.speaker === 'candidate')).slice(-14);
+  if (!done.length) return 'Conversation so far: (the interview has just started)';
+  const lines = done.map((t) => {
+    let l = `${t.speaker === 'interviewer' ? 'Interviewer' : 'Candidate'}: ${t.text}`;
+    if (t.answer) l += `\n  (suggested answer shown to the candidate: ${t.answer.replace(/\s+/g, ' ').slice(0, 300)})`;
+    return l;
+  });
+  return 'Conversation so far:\n' + lines.join('\n');
+}
+
+function renderTimeline() {
+  const shown = iv.turns.filter((t) => t.speaker !== 'none');
+  $('#turnCount').textContent = shown.length ? `${shown.length} turns` : '';
+  if (!shown.length) { $('#timeline').innerHTML = '<p class="muted">The conversation appears here, newest first.</p>'; return; }
+  $('#timeline').innerHTML = shown.slice().reverse().map((t) => {
+    const who = t.speaker === 'interviewer' ? '<b>Interviewer</b>' : t.speaker === 'candidate' ? 'You' : 'Listening…';
+    const body = t.error ? `<span class="error">${esc(t.error)}</span>`
+      : t.text ? esc(t.text) : '<span class="muted">transcribing…</span>';
+    const action = t.text && !t.answer ? `<button class="link ghost" data-answer="${t.id}">Answer this</button>`
+      : t.answer && t.id !== iv.current ? `<button class="link ghost" data-show="${t.id}">Show answer</button>` : '';
+    return `<div class="turn ${t.speaker || ''}"><div class="who"><span>${who} · ${clock(t.t)}</span>${action}</div><div class="said">${body}</div></div>`;
+  }).join('');
+}
+
+function showAnswer(turn) {
+  iv.current = turn.id;
+  $('#answerQ').textContent = turn.text || '…';
+  $('#answerQ').classList.remove('muted');
+  $('#answer').innerHTML = md(turn.answer);
+  $('#answerMeta').textContent = turn.meta || '';
+}
+
+async function onUtterance(clip) {
+  const turn = { id: ++iv.seq, t: Date.now(), speaker: null, text: '', answer: '', meta: '' };
+  iv.turns.push(turn); iv.pending++;
+  setStatus(); renderTimeline();
+  try {
+    const r = await ask({
+      system: interviewSystem(), temperature: 0.3, hedgeMs: 3500,
+      contents: [{ role: 'user', parts: [{ text: conversationSoFar(turn.id) + '\n\nThe audio clip is the latest utterance.' }, audioPart(clip)] }],
+      onText: (t) => {
+        const p = parseTurn(t);
+        turn.speaker = p.speaker || turn.speaker;
+        if (p.transcript) turn.text = p.transcript;
+        if (turn.speaker === 'interviewer' && p.answer) {
+          turn.answer = p.answer;
+          if (turn.id >= iv.current) showAnswer(turn); // a newer question always takes over
+        }
+        renderTimeline();
+      },
+    });
+    const p = parseTurn(r.text);
+    turn.speaker = p.speaker || 'none';
+    turn.text = p.transcript && !/^none\.?$/i.test(p.transcript) ? p.transcript : '';
+    if (!turn.text) turn.speaker = 'none';
+    turn.answer = turn.speaker === 'interviewer' ? p.answer : '';
+    turn.meta = metaText(r);
+    if (turn.answer && turn.id === iv.current) showAnswer(turn);
+  } catch (e) {
+    turn.error = e.message;
+    turn.speaker = turn.speaker === 'none' ? null : turn.speaker;
+  } finally {
+    iv.pending--;
+    setStatus(); renderTimeline();
+  }
+}
+
+async function startInterview() {
+  if (!apiKey()) { showTab('settings'); $('#settingsStatus').textContent = 'Add your Gemini API key first.'; return; }
+  if (micOwner === 'practice') await stopRecording(false);
+  try {
+    await mic.start({
+      mode: 'vad', pauseMs: settings.pauseMs || 1200, sensitivity: settings.sens || 2.5,
+      onLevel: meterUpdater($('#meter')),
+      onState: (s) => { iv.speaking = s === 'speech'; setStatus(); },
+      onUtterance,
+    });
+  } catch (e) {
+    $('#ivStatus').innerHTML = `<span class="error">${esc(micError(e))}</span>`;
+    return;
+  }
+  micOwner = 'interview'; setMicPill(true);
+  iv.active = true;
+  if (!iv.startedAt) iv.startedAt = Date.now();
+  $('#interviewBtn').textContent = '■ End interview';
+  $('#interviewBtn').classList.add('stop');
+  $('#cutBtn').disabled = false;
+  keepAwake(true);
+  setStatus();
+}
+
+async function endInterview() {
+  iv.active = false; iv.speaking = false;
+  micOwner = null; setMicPill(false);
+  await mic.stop(); // flushes the utterance in progress, if any
+  resetMeter($('#meter'));
+  $('#interviewBtn').textContent = '▶ Start interview';
+  $('#interviewBtn').classList.remove('stop');
+  $('#cutBtn').disabled = true;
+  keepAwake(false);
+  setStatus();
+  saveInterviewSoon();
+}
+
+/* Save once the last in-flight transcriptions have finished. */
+function saveInterviewSoon() {
+  if (iv.pending) { setTimeout(saveInterviewSoon, 500); return; }
+  const turns = iv.turns.filter((t) => t.text && t.speaker !== 'none');
+  if (!turns.length || iv.saved === iv.seq) return;
+  iv.saved = iv.seq;
+  const qs = turns.filter((t) => t.speaker === 'interviewer').length;
+  const body = turns.map((t) => `**${t.speaker === 'interviewer' ? 'Interviewer' : 'You'}:** ${t.text}` + (t.answer ? `\n\n${t.answer}` : '')).join('\n\n');
+  addHistory({ q: `Interview · ${qs} interviewer turns · started ${clock(iv.startedAt)}`, a: body, mode: 'interview' });
+}
+
+$('#interviewBtn').addEventListener('click', () => (iv.active ? endInterview() : startInterview()));
+$('#cutBtn').addEventListener('click', () => mic.cut());
+$('#ivClearBtn').addEventListener('click', () => {
+  if (iv.active) saveInterviewSoon();
+  iv.turns = []; iv.current = 0; iv.startedAt = iv.active ? Date.now() : 0; iv.saved = iv.seq;
+  $('#answerQ').textContent = 'Questions and suggested answers appear here.';
+  $('#answerQ').classList.add('muted');
+  $('#answer').innerHTML = ''; $('#answerMeta').textContent = '';
+  renderTimeline();
 });
-$('#answerNowBtn').addEventListener('click', flush);
-$('#clearBtn').addEventListener('click', () => { clearTimeout(pauseTimer); buffer = ''; recentTurns = []; renderTranscript(); });
+$('#timeline').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const turn = iv.turns.find((t) => t.id === Number(b.dataset.answer || b.dataset.show));
+  if (!turn) return;
+  if (b.dataset.show) { showAnswer(turn); renderTimeline(); return; }
+  answerText(turn.text, turn);
+});
+
+/* Typed questions, and "Answer this" on a turn that was not treated as a question. */
+let textAbort = null;
+async function answerText(q, turn = null) {
+  q = q.trim(); if (!q) return;
+  textAbort?.abort();
+  const ctrl = new AbortController(); textAbort = ctrl;
+  const t = turn || { id: ++iv.seq, t: Date.now(), speaker: 'interviewer', text: q, answer: '', typed: true };
+  if (!turn) iv.turns.push(t);
+  t.speaker = 'interviewer';
+  t.answer = '';
+  showAnswer(t);
+  $('#answer').innerHTML = '<p class="muted">Thinking…</p>';
+  renderTimeline();
+  try {
+    const r = await ask({
+      system: textSystem(), signal: ctrl.signal,
+      contents: [{ role: 'user', parts: [{ text: `${conversationSoFar(t.id)}\n\nQuestion to answer now: ${q}` }] }],
+      onText: (x) => { t.answer = x; if (iv.current === t.id) $('#answer').innerHTML = md(x); },
+    });
+    t.answer = r.text; t.meta = metaText(r);
+    if (iv.current === t.id) showAnswer(t);
+  } catch (e) {
+    if (e.name !== 'AbortError') $('#answer').innerHTML = `<p class="error">${esc(e.message)}</p>`;
+  }
+  renderTimeline();
+}
 $('#askForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const q = $('#askInput').value;
   $('#askInput').value = '';
-  answerQuestion(q);
+  answerText(q);
 });
 
 /* ---------- practice ---------- */
 let practiceQ = '';
 let asked = store.get('asked', []);
+let recTimer = null; let recStart = 0;
 const Q_TYPES = ['behavioral', 'technical', 'situational', 'motivation / culture fit', 'role-specific deep dive', 'resume walk-through'];
 
 function speak(text) {
@@ -299,22 +371,22 @@ function speak(text) {
 }
 
 $('#newQBtn').addEventListener('click', async () => {
-  const btn = $('#newQBtn');
-  const el = $('#practiceQ');
+  const btn = $('#newQBtn'); const el = $('#practiceQ');
   btn.disabled = true;
-  el.classList.remove('muted');
-  el.textContent = '…';
+  el.classList.remove('muted'); el.textContent = '…';
   $('#myAnswer').value = '';
-  $('#feedback').innerHTML = '<p class="muted">Feedback appears here.</p>';
+  $('#feedback').innerHTML = '<p class="muted">Stop recording and feedback appears here automatically.</p>';
   const type = Q_TYPES[Math.floor(Math.random() * Q_TYPES.length)];
   const avoid = asked.slice(-20);
   try {
-    practiceQ = (await gemini({
-      system: `You are an experienced interviewer hiring for the role in the job description (or a role matching the resume if no job description is given). Ask ONE realistic interview question. Output only the question itself, with no preamble or quotes.${candidateContext()}`,
+    const r = await ask({
+      system: `You are an experienced interviewer hiring for the role in the job description (or a role matching the resume if no job description is given). Ask ONE realistic interview question. Output only the question itself, with no preamble or quotes.${contextBlock()}`,
       contents: [{ role: 'user', parts: [{ text: `Question type: ${type}. Difficulty: ${$('#difficulty').value}.${avoid.length ? '\nDo not repeat or rephrase any of these:\n- ' + avoid.join('\n- ') : ''}` }] }],
       temperature: 1.0, maxTokens: 1024,
       onText: (t) => { el.textContent = t; },
-    })).trim();
+    });
+    practiceQ = r.text.trim();
+    el.textContent = practiceQ;
     asked.push(practiceQ); asked = asked.slice(-50); store.set('asked', asked);
     if (settings.speak) speak(practiceQ);
   } catch (e) {
@@ -325,38 +397,44 @@ $('#speakQBtn').addEventListener('click', () => speak(practiceQ));
 
 function setRecordBtn(on) {
   const b = $('#recordBtn');
-  b.textContent = on ? '⏹ Stop recording' : '🎙 Record answer';
+  b.textContent = on ? '⏹ Stop and get feedback' : '🎙 Record answer';
   b.classList.toggle('stop', on);
 }
-$('#recordBtn').addEventListener('click', () => {
-  if (listener.active && listener.handlers.mode === 'practice') { listener.stop(); return; }
-  speechSynthesis?.cancel();
-  const ta = $('#myAnswer');
-  const base = ta.value.trim();
-  let finals = base;
-  try {
-    listener.start({
-      mode: 'practice',
-      onFinal: (t) => { finals = (finals + ' ' + t).trim(); ta.value = finals; },
-      onInterim: (t) => { ta.value = (finals + ' ' + t).trim(); },
-      onStop: () => { setRecordBtn(false); ta.value = finals; },
-    });
-    setRecordBtn(true);
-    setListenBtn(false);
-  } catch (e) { toast(e.message); }
-});
 
-$('#feedbackBtn').addEventListener('click', async () => {
-  if (listener.active) listener.stop();
-  const answer = $('#myAnswer').value.trim();
-  const out = $('#feedback');
-  if (!practiceQ) { out.innerHTML = '<p class="error">Get a question first.</p>'; return; }
-  if (!answer) { out.innerHTML = '<p class="error">Record or type an answer first.</p>'; return; }
-  out.innerHTML = '<p class="muted">Reviewing…</p>';
+async function startRecording() {
+  if (!practiceQ) { $('#feedback').innerHTML = '<p class="error">Get a question first.</p>'; return; }
+  if (micOwner === 'interview') { $('#feedback').innerHTML = '<p class="error">End the interview first; it is using the mic.</p>'; return; }
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
   try {
-    const fb = await gemini({
-      system: `You are a candid, supportive interview coach. Evaluate the candidate's answer to the interview question. The answer is a speech transcript, so ignore transcription errors and filler words. Use exactly this format:
-**Score: X/10**
+    await mic.start({ mode: 'manual', onLevel: meterUpdater($('#pMeter')) });
+  } catch (e) { $('#feedback').innerHTML = `<p class="error">${esc(micError(e))}</p>`; return; }
+  micOwner = 'practice'; setMicPill(true);
+  $('#myAnswer').value = '';
+  recStart = Date.now();
+  const tick = () => { const s = Math.floor((Date.now() - recStart) / 1000); $('#recInfo').innerHTML = `<span class="live-dot"></span>${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  tick(); recTimer = setInterval(tick, 500);
+  setRecordBtn(true);
+  keepAwake(true);
+}
+
+async function stopRecording(sendIt = true) {
+  clearInterval(recTimer);
+  $('#recInfo').textContent = '';
+  setRecordBtn(false);
+  micOwner = null; setMicPill(false);
+  const clip = await mic.stop();
+  resetMeter($('#pMeter'));
+  keepAwake(false);
+  if (sendIt && clip) getFeedback(clip);
+}
+
+$('#recordBtn').addEventListener('click', () => (micOwner === 'practice' ? stopRecording() : startRecording()));
+$('#feedbackBtn').addEventListener('click', () => getFeedback(null));
+
+function coachSystem(fromAudio) {
+  return `You are a candid, supportive interview coach. Evaluate the candidate's answer to the interview question.${fromAudio ? ` The answer is an audio recording in ${LANGS[settings.lang] || 'English'}.` : ' The answer may be a rough transcript; ignore transcription errors.'}
+Use exactly this format:
+${fromAudio ? 'TRANSCRIPT: <verbatim transcript of the answer on one line, filler words kept so the candidate can see them>\n---\n' : ''}**Score: X/10**
 
 **What worked**
 - ...
@@ -365,15 +443,38 @@ $('#feedbackBtn').addEventListener('click', async () => {
 - ...
 
 **Stronger answer**
-A concise first-person model answer grounded in the candidate's resume. Do not invent facts that are not in the resume.${candidateContext()}`,
-      contents: [{ role: 'user', parts: [{ text: `Question: ${practiceQ}\n\nCandidate's answer: ${answer}` }] }],
-      temperature: 0.5, maxTokens: 2048,
-      onText: (t) => { out.innerHTML = md(t); },
+A concise first-person model answer grounded in the candidate's resume. Do not invent facts that are not in the resume.${contextBlock()}`;
+}
+
+async function getFeedback(clip) {
+  const out = $('#feedback');
+  const typed = $('#myAnswer').value.trim();
+  if (!practiceQ) { out.innerHTML = '<p class="error">Get a question first.</p>'; return; }
+  if (!clip && !typed) { out.innerHTML = '<p class="error">Record or type an answer first.</p>'; return; }
+  out.innerHTML = `<p class="muted">${clip ? 'Transcribing and reviewing…' : 'Reviewing…'}</p>`;
+  const parts = clip
+    ? [{ text: `Question: ${practiceQ}\n\nThe audio clip is the candidate's spoken answer.` }, audioPart(clip)]
+    : [{ text: `Question: ${practiceQ}\n\nCandidate's answer: ${typed}` }];
+  const split = (t) => {
+    if (!clip) return { transcript: typed, body: t };
+    const p = parseTurn(t);
+    return { transcript: p.transcript, body: p.answer };
+  };
+  try {
+    const r = await ask({
+      system: coachSystem(!!clip), contents: [{ role: 'user', parts }], temperature: 0.5, maxTokens: 2048, hedgeMs: clip ? 4000 : undefined,
+      onText: (t) => {
+        const s = split(t);
+        if (clip && s.transcript) $('#myAnswer').value = s.transcript;
+        if (s.body) out.innerHTML = md(s.body);
+      },
     });
-    out.innerHTML = md(fb) + metaLine();
-    addHistory({ q: practiceQ, a: `**My answer:** ${answer}\n\n${fb}`, mode: 'practice' });
+    const s = split(r.text);
+    if (clip) $('#myAnswer').value = s.transcript;
+    out.innerHTML = md(s.body) + `<p class="hint">${esc(metaText(r))}</p>`;
+    addHistory({ q: practiceQ, a: `**My answer:** ${s.transcript}\n\n${s.body}`, mode: 'practice' });
   } catch (e) { out.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
-});
+}
 
 /* ---------- settings actions ---------- */
 $('#toggleKey').addEventListener('click', () => {
@@ -391,7 +492,7 @@ $('#loadModelsBtn').addEventListener('click', async () => {
     const j = await res.json();
     if (!res.ok) throw new Error(j.error?.message || res.status);
     const names = (j.models || [])
-      .filter((m) => m.supportedGenerationMethods?.includes('generateContent') && /gemini/i.test(m.name))
+      .filter((m) => m.supportedGenerationMethods?.includes('generateContent') && /gemini/i.test(m.name) && !/tts|image|robotics|computer-use|transcribe/i.test(m.name))
       .map((m) => m.name.replace(/^models\//, ''));
     $('#modelList').innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join('');
     st.textContent = `${names.length} models loaded. Tap the Model field to pick one.`;
@@ -401,10 +502,9 @@ $('#loadModelsBtn').addEventListener('click', async () => {
 $('#testBtn').addEventListener('click', async () => {
   const st = $('#settingsStatus');
   st.textContent = 'Testing…';
-  const t0 = performance.now();
   try {
-    const r = await gemini({ contents: [{ role: 'user', parts: [{ text: 'Reply with just: OK' }] }], maxTokens: 512 });
-    st.innerHTML = `<span class="okc">Works: ${esc(r.trim())} in ${Math.round(performance.now() - t0)} ms via ${esc(lastMeta.model)}${lastMeta.model !== settings.model ? ' (fallback)' : ''}</span>`;
+    const r = await ask({ contents: [{ role: 'user', parts: [{ text: 'Reply with just: OK' }] }], maxTokens: 512 });
+    st.innerHTML = `<span class="okc">Works: ${esc(r.text.trim())} · ${esc(metaText(r))}${r.model !== settings.model ? ' (fallback)' : ''}</span>`;
   } catch (e) { st.innerHTML = `<span class="error">${esc(e.message)}</span>`; }
 });
 

@@ -2,9 +2,11 @@
 
 A free, installable web app (PWA) for interview practice and live answer suggestions, powered by the Gemini API free tier.
 
-- **Copilot**: listens through the mic, detects the interviewer's question after a pause, and streams a suggested answer grounded in your resume.
-- **Practice**: the AI asks role-specific questions, you answer by voice, and it scores your answer and suggests a stronger one.
-- **History**: every Q&A is saved on the device.
+- **Interview**: tap Start once. The app listens for the whole interview, cuts the audio into turns at each pause, and sends each turn to Gemini. Gemini transcribes it, decides whether the interviewer or you were speaking, and suggests an answer for the interviewer's questions. A single request does all of this, in about 2-3 s.
+- **Practice**: the AI asks role-specific questions. You answer out loud, and when you stop it transcribes the answer, scores it and suggests a stronger one.
+- **History**: interviews and practice answers are saved on the device.
+
+**Transcription accuracy:** speech is transcribed by Gemini from the raw audio, not the browser's speech recognizer. It uses your resume, the job description and the **Vocabulary** setting to spell names and technical terms. Add company names, product names and your interviewer's name to Vocabulary.
 
 No backend. Your API key, resume and history stay in your browser's localStorage.
 
@@ -27,11 +29,12 @@ In Google Cloud Console → APIs & Services → Credentials → your key → **A
 
 ## Run locally
 ```bash
-python3 -m http.server 8000   # then open http://localhost:8000
+python3 dev.py   # then open http://localhost:8123 (reads GEMINI_API_KEY from .env)
 ```
 The mic needs HTTPS or localhost.
 
 ## Notes
-- Speech recognition works best in Chrome (Android or desktop). It uses Google's speech service, so audio goes to Google.
+- Audio clips of the interview are sent to Google's Gemini API.
+- Put the phone near the laptop speaker. If quiet interviewers get missed, set **Mic pickup** to High; if background noise triggers turns, set it to Low.
 - Data you send on the Gemini free tier may be used by Google to improve its products.
 - Default model: `gemini-3.1-flash-lite`, the fastest; thinking is kept low so answers come back quickly. For better answers on hard questions try `gemini-3-flash-preview`. Use **Load list** in Settings to see what your key supports.

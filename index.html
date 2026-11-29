@@ -68,6 +68,17 @@
   .hist:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
   .hist .meta { font-size: 12px; color: var(--muted); }
   .badge { font-size: 11px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line); margin-right: 6px; }
+  .meter { flex: 1; height: 8px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+  .meter > div { height: 100%; width: 0; background: var(--muted); transition: width 80ms linear; }
+  .meter.speech > div { background: var(--ok); }
+  .turn { padding: 8px 0; border-top: 1px solid var(--line); }
+  .turn:first-child { border-top: 0; }
+  .turn .who { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .turn.interviewer .who b { color: var(--accent); }
+  .turn.candidate .said { color: var(--muted); }
+  .turn .said { margin-top: 2px; }
+  button.link { padding: 2px 8px; font-size: 12px; border-radius: 8px; }
+  .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); margin-right: 6px; animation: pulse 1.6s infinite; }
 </style>
 </head>
 <body>
@@ -77,27 +88,32 @@
 </header>
 
 <nav class="tabs">
-  <button data-tab="copilot">Copilot</button>
+  <button data-tab="interview">Interview</button>
   <button data-tab="practice">Practice</button>
   <button data-tab="history">History</button>
   <button data-tab="settings">Settings</button>
 </nav>
 
 <main>
-  <!-- COPILOT -->
-  <section id="tab-copilot" hidden>
+  <!-- INTERVIEW -->
+  <section id="tab-interview" hidden>
     <div class="card">
-      <div class="card-h">
-        <span>Live transcript</span>
-        <label class="switch"><input type="checkbox" data-setting="autoAnswer"> Auto-answer</label>
-      </div>
-      <div id="transcript" class="transcript"></div>
-      <div class="row"><button id="listenBtn" class="primary big">🎙 Start listening</button></div>
+      <button id="interviewBtn" class="primary big" style="width:100%">▶ Start interview</button>
       <div class="row">
-        <button id="answerNowBtn">Answer now</button>
-        <button id="clearBtn" class="ghost">Clear</button>
+        <div id="meter" class="meter"><div></div></div>
+        <span id="ivStatus" class="hint shrink" style="margin:0">Not listening</span>
       </div>
-      <p class="hint">Tip: pause the mic while you speak your answer so your own voice isn't sent as a question.</p>
+      <div class="row">
+        <button id="cutBtn" disabled>Answer now</button>
+        <button id="ivClearBtn" class="ghost">Clear</button>
+      </div>
+      <p class="hint">Run the interview on your laptop with its speaker on, and keep the phone close to it. Every turn is transcribed; suggestions appear only for the interviewer's questions.</p>
+    </div>
+
+    <div class="card answer-card">
+      <div class="card-h"><span>Suggestion</span><span id="answerMeta"></span></div>
+      <div id="answerQ" class="q muted">Questions and suggested answers appear here.</div>
+      <div id="answer" class="md"></div>
     </div>
 
     <form id="askForm" class="row">
@@ -105,9 +121,9 @@
       <button type="submit" class="shrink">Ask</button>
     </form>
 
-    <div class="card answer-card">
-      <div id="answerQ" class="q muted">Answers appear here.</div>
-      <div id="answer" class="md"></div>
+    <div class="card">
+      <div class="card-h"><span>Transcript</span><span id="turnCount"></span></div>
+      <div id="timeline"><p class="muted">The conversation appears here, newest first.</p></div>
     </div>
   </section>
 
@@ -127,15 +143,14 @@
     </div>
 
     <div class="card">
-      <div class="card-h"><span>Your answer</span></div>
-      <textarea id="myAnswer" rows="6" placeholder="Record or type your answer"></textarea>
-      <div class="row">
-        <button id="recordBtn" class="primary">🎙 Record answer</button>
-        <button id="feedbackBtn">Get feedback</button>
-      </div>
+      <div class="card-h"><span>Your answer</span><span id="recInfo"></span></div>
+      <div class="row" style="margin-top:0"><div id="pMeter" class="meter"><div></div></div></div>
+      <div class="row"><button id="recordBtn" class="primary">🎙 Record answer</button></div>
+      <textarea id="myAnswer" rows="5" placeholder="Your transcript appears here after you stop recording. You can also type an answer." style="margin-top:10px"></textarea>
+      <div class="row"><button id="feedbackBtn">Get feedback on text</button></div>
     </div>
 
-    <div class="card"><div id="feedback" class="md"><p class="muted">Feedback appears here.</p></div></div>
+    <div class="card"><div id="feedback" class="md"><p class="muted">Stop recording and feedback appears here automatically.</p></div></div>
   </section>
 
   <!-- HISTORY -->
@@ -173,6 +188,8 @@
       <textarea data-setting="resume" rows="8" placeholder="Paste your resume as plain text"></textarea>
       <label>Job description</label>
       <textarea data-setting="jd" rows="6" placeholder="Paste the job description (optional but helps a lot)"></textarea>
+      <label>Vocabulary (names and terms to spell right)</label>
+      <input data-setting="vocab" placeholder="e.g. Vingo, recommerce, Kubernetes, the interviewer's name">
       <label>Answer style</label>
       <select data-setting="style">
         <option value="bullets">Glanceable bullets</option>
@@ -184,19 +201,26 @@
     </div>
 
     <div class="card">
-      <label>Speech language</label>
+      <label>Interview language / accent</label>
       <select data-setting="lang">
         <option value="en-US">English (US)</option>
-        <option value="en-IN">English (India)</option>
+        <option value="en-IN">English (Indian)</option>
         <option value="en-GB">English (UK)</option>
-        <option value="hi-IN">Hindi</option>
+        <option value="hi-IN">Hindi / Hinglish</option>
       </select>
-      <label>Silence before auto-answer</label>
+      <label>Silence that ends a turn</label>
       <select data-setting="pauseMs" data-type="number">
-        <option value="1000">1 second</option>
-        <option value="1500">1.5 seconds</option>
-        <option value="2500">2.5 seconds</option>
-        <option value="4000">4 seconds</option>
+        <option value="800">0.8 s (fast, may split questions)</option>
+        <option value="1000">1 s</option>
+        <option value="1200">1.2 s (recommended)</option>
+        <option value="1500">1.5 s</option>
+        <option value="2500">2.5 s (slow talkers)</option>
+      </select>
+      <label>Mic pickup</label>
+      <select data-setting="sens" data-type="number">
+        <option value="1.8">High (laptop speaker across the room)</option>
+        <option value="2.5">Normal</option>
+        <option value="3.5">Low (noisy room)</option>
       </select>
       <label class="check"><input type="checkbox" data-setting="speak"> Read practice questions aloud</label>
     </div>
@@ -206,6 +230,7 @@
 <!-- env.js only exists under dev.py (local); on GitHub Pages it is absent and ignored. -->
 <script src="env.js"></script>
 <script src="gemini.js"></script>
+<script src="recorder.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

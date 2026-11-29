@@ -3,9 +3,10 @@
 Usage:  python3 dev.py   then open http://localhost:8123
 Listens on 127.0.0.1 only, so the key is never served to your network.
 """
-import http.server, json, pathlib
+import http.server, json, os, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent
+PORT = int(os.environ.get('PORT', '8123'))
 
 def read_env():
     env = {}
@@ -35,5 +36,5 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
 if __name__ == '__main__':
-    print('Interview Copilot on http://localhost:8123  (key from .env:', 'set' if read_env().get('GEMINI_API_KEY') else 'EMPTY', ')')
-    http.server.ThreadingHTTPServer(('127.0.0.1', 8123), Handler).serve_forever()
+    print(f'Interview Copilot on http://localhost:{PORT}  (key from .env:', 'set' if read_env().get('GEMINI_API_KEY') else 'EMPTY', ')')
+    http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Handler).serve_forever()
