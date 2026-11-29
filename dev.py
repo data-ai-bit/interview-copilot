@@ -1,6 +1,6 @@
 """Local dev server: serves the app and exposes the key from .env as /env.js.
 
-Usage:  python3 dev.py   then open http://localhost:8000
+Usage:  python3 dev.py   then open http://localhost:8123
 Listens on 127.0.0.1 only, so the key is never served to your network.
 """
 import http.server, json, pathlib
@@ -35,5 +35,5 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
 if __name__ == '__main__':
-    print('Interview Copilot on http://localhost:8000  (key from .env:', 'set' if read_env().get('GEMINI_API_KEY') else 'EMPTY', ')')
-    http.server.ThreadingHTTPServer(('127.0.0.1', 8000), Handler).serve_forever()
+    print('Interview Copilot on http://localhost:8123  (key from .env:', 'set' if read_env().get('GEMINI_API_KEY') else 'EMPTY', ')')
+    http.server.ThreadingHTTPServer(('127.0.0.1', 8123), Handler).serve_forever()
