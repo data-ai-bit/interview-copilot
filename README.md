@@ -34,4 +34,4 @@ The mic needs HTTPS or localhost.
 ## Notes
 - Speech recognition works best in Chrome (Android or desktop). It uses Google's speech service, so audio goes to Google.
 - Data you send on the Gemini free tier may be used by Google to improve its products.
-- Default model: `gemini-2.5-flash`, with thinking turned off for speed. Use **Load list** in Settings to pick any newer model your key supports.
+- Default model: `gemini-3.1-flash-lite`, the fastest; thinking is kept low so answers come back quickly. For better answers on hard questions try `gemini-3-flash-preview`. Use **Load list** in Settings to see what your key supports.

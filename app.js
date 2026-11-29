@@ -32,7 +32,7 @@ function md(src) {
 
 /* ---------- settings ---------- */
 const DEFAULTS = {
-  apiKey: '', model: 'gemini-2.5-flash', resume: '', jd: '', style: 'bullets', extra: '',
+  apiKey: '', model: 'gemini-3.1-flash-lite', resume: '', jd: '', style: 'bullets', extra: '',
   lang: 'en-US', autoAnswer: true, speak: false, pauseMs: 1500,
 };
 const settings = Object.assign({}, DEFAULTS, store.get('settings', {}));
@@ -61,13 +61,15 @@ showTab(settings.apiKey ? 'copilot' : 'settings');
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const apiKey = () => (settings.apiKey || '').trim();
 
-async function gemini({ system, contents, onText, signal, temperature = 0.7, maxTokens = 1024 }) {
+async function gemini({ system, contents, onText, signal, temperature = 0.7, maxTokens = 2048 }) {
   if (!apiKey()) throw new Error('Add your Gemini API key in Settings.');
   const model = (settings.model || DEFAULTS.model).trim().replace(/^models\//, '');
   const body = { contents, generationConfig: { temperature, maxOutputTokens: maxTokens } };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
-  // 2.5 Flash "thinks" by default, which adds seconds of latency. Turn it off for speed.
-  if (/2\.5-flash/.test(model)) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  // Gemini 3 and 2.5 Flash "think" by default, which adds latency and eats output tokens.
+  // Keep thinking low so answers arrive fast (same setting Comet uses in production).
+  if (/gemini-3/.test(model)) body.generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+  else if (/2\.5-flash/.test(model)) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
 
   const res = await fetch(`${API}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
     method: 'POST',
@@ -344,7 +346,7 @@ $('#newQBtn').addEventListener('click', async () => {
     practiceQ = (await gemini({
       system: `You are an experienced interviewer hiring for the role in the job description (or a role matching the resume if no job description is given). Ask ONE realistic interview question. Output only the question itself, with no preamble or quotes.${candidateContext()}`,
       contents: [{ role: 'user', parts: [{ text: `Question type: ${type}. Difficulty: ${$('#difficulty').value}.${avoid.length ? '\nDo not repeat or rephrase any of these:\n- ' + avoid.join('\n- ') : ''}` }] }],
-      temperature: 1.0, maxTokens: 200,
+      temperature: 1.0, maxTokens: 1024,
       onText: (t) => { el.textContent = t; },
     })).trim();
     asked.push(practiceQ); asked = asked.slice(-50); store.set('asked', asked);
@@ -399,7 +401,7 @@ $('#feedbackBtn').addEventListener('click', async () => {
 **Stronger answer**
 A concise first-person model answer grounded in the candidate's resume. Do not invent facts that are not in the resume.${candidateContext()}`,
       contents: [{ role: 'user', parts: [{ text: `Question: ${practiceQ}\n\nCandidate's answer: ${answer}` }] }],
-      temperature: 0.5, maxTokens: 1200,
+      temperature: 0.5, maxTokens: 2048,
       onText: (t) => { out.innerHTML = md(t); },
     });
     addHistory({ q: practiceQ, a: `**My answer:** ${answer}\n\n${fb}`, mode: 'practice' });
@@ -434,7 +436,7 @@ $('#testBtn').addEventListener('click', async () => {
   st.textContent = 'Testing…';
   const t0 = performance.now();
   try {
-    const r = await gemini({ contents: [{ role: 'user', parts: [{ text: 'Reply with just: OK' }] }], maxTokens: 20 });
+    const r = await gemini({ contents: [{ role: 'user', parts: [{ text: 'Reply with just: OK' }] }], maxTokens: 512 });
     st.innerHTML = `<span class="okc">Works (${settings.model}, ${Math.round(performance.now() - t0)} ms): ${esc(r.trim())}</span>`;
   } catch (e) { st.innerHTML = `<span class="error">${esc(e.message)}</span>`; }
 });
