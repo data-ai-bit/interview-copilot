@@ -33,7 +33,7 @@ function md(src) {
 /* ---------- settings ---------- */
 const DEFAULTS = {
   apiKey: '', model: 'gemini-3.1-flash-lite', resume: '', jd: '', style: 'bullets', extra: '',
-  lang: 'en-US', autoAnswer: true, speak: false, pauseMs: 1500,
+  lang: 'en-US', autoAnswer: true, speak: false, pauseMs: 1000,
 };
 const settings = Object.assign({}, DEFAULTS, store.get('settings', {}));
 const saveSettings = () => store.set('settings', settings);
@@ -62,53 +62,17 @@ const API = 'https://generativelanguage.googleapis.com/v1beta';
 // Key from Settings wins; otherwise fall back to .env (only present when running dev.py locally).
 const apiKey = () => (settings.apiKey || window.IC_ENV?.GEMINI_API_KEY || '').trim();
 
+// Hedged, auto-fallback client lives in gemini.js. Returns the text; details go to lastMeta.
+let lastMeta = null;
 async function gemini({ system, contents, onText, signal, temperature = 0.7, maxTokens = 2048 }) {
-  if (!apiKey()) throw new Error('Add your Gemini API key in Settings.');
-  const model = (settings.model || DEFAULTS.model).trim().replace(/^models\//, '');
-  const body = { contents, generationConfig: { temperature, maxOutputTokens: maxTokens } };
-  if (system) body.systemInstruction = { parts: [{ text: system }] };
-  // Gemini 3 and 2.5 Flash "think" by default, which adds latency and eats output tokens.
-  // Keep thinking low so answers arrive fast (same setting Comet uses in production).
-  if (/gemini-3/.test(model)) body.generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
-  else if (/2\.5-flash/.test(model)) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-
-  const res = await fetch(`${API}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey() },
-    body: JSON.stringify(body),
-    signal,
+  const r = await GeminiClient.generate({
+    key: apiKey(), model: (settings.model || DEFAULTS.model).trim().replace(/^models\//, ''),
+    system, contents, onText, signal, temperature, maxTokens,
   });
-  if (!res.ok) {
-    let msg = `Error ${res.status}`;
-    try { const j = await res.json(); msg += ': ' + (j.error?.message || JSON.stringify(j)); } catch { /* ignore */ }
-    if (res.status === 429) msg += ' (Free-tier rate limit. Wait a minute or pick another model.)';
-    throw new Error(msg);
-  }
-
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = ''; let full = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === '[DONE]') continue;
-      let j;
-      try { j = JSON.parse(data); } catch { continue; }
-      if (j.promptFeedback?.blockReason) throw new Error('Blocked by Gemini: ' + j.promptFeedback.blockReason);
-      for (const p of j.candidates?.[0]?.content?.parts || []) {
-        if (p.text && !p.thought) { full += p.text; onText?.(full); }
-      }
-    }
-  }
-  return full;
+  lastMeta = r;
+  return r.text;
 }
+const metaLine = () => lastMeta ? `<p class="hint">${(lastMeta.ms / 1000).toFixed(1)}s · ${esc(lastMeta.model)}${lastMeta.tries > 1 ? ` · ${lastMeta.tries} tries` : ''}</p>` : '';
 
 function candidateContext() {
   let s = '';
@@ -286,6 +250,7 @@ async function answerQuestion(q) {
 
   try {
     const a = await gemini({ system: copilotSystem(), contents, signal: ctrl.signal, onText: (t) => { out.innerHTML = md(t); } });
+    out.innerHTML = md(a) + metaLine();
     if (!a.trim()) out.innerHTML = '<p class="muted">(empty response)</p>';
     else if (!a.startsWith('(no question')) { recentTurns.push({ q, a }); recentTurns = recentTurns.slice(-6); addHistory({ q, a, mode: 'copilot' }); }
   } catch (e) {
@@ -405,6 +370,7 @@ A concise first-person model answer grounded in the candidate's resume. Do not i
       temperature: 0.5, maxTokens: 2048,
       onText: (t) => { out.innerHTML = md(t); },
     });
+    out.innerHTML = md(fb) + metaLine();
     addHistory({ q: practiceQ, a: `**My answer:** ${answer}\n\n${fb}`, mode: 'practice' });
   } catch (e) { out.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
 });
@@ -438,7 +404,7 @@ $('#testBtn').addEventListener('click', async () => {
   const t0 = performance.now();
   try {
     const r = await gemini({ contents: [{ role: 'user', parts: [{ text: 'Reply with just: OK' }] }], maxTokens: 512 });
-    st.innerHTML = `<span class="okc">Works (${settings.model}, ${Math.round(performance.now() - t0)} ms): ${esc(r.trim())}</span>`;
+    st.innerHTML = `<span class="okc">Works: ${esc(r.trim())} in ${Math.round(performance.now() - t0)} ms via ${esc(lastMeta.model)}${lastMeta.model !== settings.model ? ' (fallback)' : ''}</span>`;
   } catch (e) { st.innerHTML = `<span class="error">${esc(e.message)}</span>`; }
 });
 

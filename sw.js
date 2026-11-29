@@ -1,7 +1,7 @@
 // Network-first for the app shell so updates show up immediately; cache is the offline fallback.
 // Requests to the Gemini API (other origins) are never touched.
-const CACHE = 'ic-v1';
-const ASSETS = ['./', './index.html', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+const CACHE = 'ic-v2';
+const ASSETS = ['./', './index.html', './gemini.js', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));
